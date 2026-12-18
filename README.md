@@ -1,2 +1,0 @@
-# AbdullahWhatsApp
-واتس اب 
