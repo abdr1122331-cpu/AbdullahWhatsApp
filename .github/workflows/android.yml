@@ -1,4 +1,3 @@
-
 name: Build Abdullah WhatsApp APK
 
 on:
@@ -19,52 +18,62 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Check project ZIP
+      - name: Find and extract uploaded Android ZIP
         shell: bash
         run: |
-          set -e
-          test -f "dec-18-2026-9-00-46-pm.zip" || {
-            echo "ERROR: Correct AI Studio ZIP was not found."
+          set -euo pipefail
+          ZIP_FILE="$(find . -maxdepth 1 -type f -iname '*.zip' ! -iname '*Starter*' -print -quit)"
+          if [ -z "$ZIP_FILE" ]; then
+            echo "::error::لم أجد ملف ZIP للمشروع في جذر المستودع."
             ls -lah
             exit 1
-          }
+          fi
+          echo "Using archive: $ZIP_FILE"
+          mkdir -p extracted
+          unzip -q "$ZIP_FILE" -d extracted
 
-      - name: Extract Android project
-        shell: bash
-        run: |
-          set -e
-          mkdir -p android-project
-          unzip -q "dec-18-2026-9-00-46-pm.zip" -d android-project
-          test -f android-project/settings.gradle.kts
-          test -f android-project/gradlew
-          test -f android-project/app/build.gradle.kts
-          echo "Android project extracted successfully"
+          PROJECT_DIR="$(find extracted -type f \( -name settings.gradle -o -name settings.gradle.kts \) -printf '%h\n' | head -n 1)"
+          if [ -z "$PROJECT_DIR" ]; then
+            echo "::error::ملف ZIP لا يحتوي على مشروع Android كامل: لم يتم العثور على settings.gradle أو settings.gradle.kts."
+            echo "محتويات الأرشيف:"
+            find extracted -maxdepth 4 -type f | head -n 100
+            exit 1
+          fi
+
+          if [ ! -f "$PROJECT_DIR/app/build.gradle" ] && [ ! -f "$PROJECT_DIR/app/build.gradle.kts" ]; then
+            echo "::error::لم يتم العثور على app/build.gradle أو app/build.gradle.kts."
+            find "$PROJECT_DIR" -maxdepth 4 -type f | head -n 100
+            exit 1
+          fi
+
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          echo "Android project found at: $PROJECT_DIR"
 
       - name: Set up Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
-          cache: gradle
-          cache-dependency-path: android-project/gradle/libs.versions.toml
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.3.1'
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
 
-      - name: Install Android SDK 37
+      - name: Install Android SDK packages
         shell: bash
         run: |
           yes | sdkmanager --licenses || true
-          sdkmanager \
-            "platforms;android-37" \
-            "build-tools;37.0.0" \
-            "platform-tools"
+          sdkmanager "platforms;android-37" "build-tools;37.0.0" "platform-tools"
 
       - name: Create debug signing key
         shell: bash
         run: |
           keytool -genkeypair -noprompt \
-            -keystore android-project/debug.keystore \
+            -keystore "$PROJECT_DIR/debug.keystore" \
             -storepass android \
             -alias androiddebugkey \
             -keypass android \
@@ -73,18 +82,22 @@ jobs:
             -validity 10000 \
             -dname "CN=Android Debug,O=Android,C=US"
 
-      - name: Build APK
+      - name: Build debug APK
         shell: bash
-        working-directory: android-project
         run: |
-          bash ./gradlew --no-daemon \
-            :app:assembleDebug \
-            --stacktrace
+          set -euo pipefail
+          cd "$PROJECT_DIR"
+          if [ -f ./gradlew ]; then
+            chmod +x ./gradlew
+            ./gradlew --no-daemon :app:assembleDebug
+          else
+            gradle --no-daemon :app:assembleDebug
+          fi
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: AbdullahWhatsApp-APK
-          path: android-project/app/build/outputs/apk/debug/*.apk
+          path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
           retention-days: 7
