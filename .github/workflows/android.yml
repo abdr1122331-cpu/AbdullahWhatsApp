@@ -7,74 +7,84 @@ on:
     branches:
       - main
 
+permissions:
+  contents: read
+
 jobs:
   build:
+    name: Build Android APK
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Find and extract ZIP
+      - name: Check project ZIP
         shell: bash
         run: |
           set -e
-          ZIP_FILE=$(find . -maxdepth 1 -type f -iname '*.zip' | head -n 1)
-          if [ -z "$ZIP_FILE" ]; then
-            echo "ERROR: Project ZIP not found"
+          test -f "dec-18-2026-9-00-46-pm.zip" || {
+            echo "ERROR: Correct AI Studio ZIP was not found."
+            ls -lah
             exit 1
-          fi
-          echo "Found ZIP: $ZIP_FILE"
-          mkdir -p android-project
-          unzip -o "$ZIP_FILE" -d android-project
+          }
 
-      - name: Locate Android project
-        id: locate
+      - name: Extract Android project
         shell: bash
         run: |
-          SETTINGS=$(find android-project -type f \( -name settings.gradle.kts -o -name settings.gradle \) -print -quit)
-          if [ -z "$SETTINGS" ]; then
-            echo "ERROR: Gradle settings file not found"
-            find android-project -maxdepth 5 -type f | head -150
-            exit 1
-          fi
-          PROJECT_DIR=$(dirname "$SETTINGS")
-          echo "dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
-          echo "Project directory: $PROJECT_DIR"
-          ls -la "$PROJECT_DIR"
+          set -e
+          mkdir -p android-project
+          unzip -q "dec-18-2026-9-00-46-pm.zip" -d android-project
+          test -f android-project/settings.gradle.kts
+          test -f android-project/gradlew
+          test -f android-project/app/build.gradle.kts
+          echo "Android project extracted successfully"
 
       - name: Set up Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
+          cache: gradle
+          cache-dependency-path: android-project/gradle/libs.versions.toml
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
 
       - name: Install Android SDK 37
-        run: |
-          sdkmanager "platforms;android-37" "build-tools;37.0.0" || true
-
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '9.3.1'
-
-      - name: Build APK with diagnostics
         shell: bash
         run: |
-          gradle -p "${{ steps.locate.outputs.dir }}" assembleDebug --stacktrace --info
+          yes | sdkmanager --licenses || true
+          sdkmanager \
+            "platforms;android-37" \
+            "build-tools;37.0.0" \
+            "platform-tools"
 
-      - name: Find generated APK
-        if: always()
+      - name: Create debug signing key
+        shell: bash
         run: |
-          find android-project -type f -name '*.apk' -print || true
+          keytool -genkeypair -noprompt \
+            -keystore android-project/debug.keystore \
+            -storepass android \
+            -alias androiddebugkey \
+            -keypass android \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -dname "CN=Android Debug,O=Android,C=US"
+
+      - name: Build APK
+        shell: bash
+        working-directory: android-project
+        run: |
+          bash ./gradlew --no-daemon \
+            :app:assembleDebug \
+            --stacktrace
 
       - name: Upload APK
-        if: success()
         uses: actions/upload-artifact@v4
         with:
           name: AbdullahWhatsApp-APK
-          path: android-project/**/build/outputs/apk/debug/*.apk
+          path: android-project/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
+          retention-days: 7
