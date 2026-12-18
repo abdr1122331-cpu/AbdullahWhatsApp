@@ -46,8 +46,9 @@ jobs:
         with:
           gradle-version: '9.3.1'
 
-      - name: Build APK
-        run: gradle -p "${{ steps.locate.outputs.dir }}" assembleDebug
+            - name: Build APK
+        run: |
+          gradle -p "${{ steps.locate.outputs.dir }}" assembleDebug --stacktrace --info
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
